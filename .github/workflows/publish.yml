@@ -1,0 +1,48 @@
+# Publishes a BitHarbor update.
+# Push a branch named publish/<version> that holds upload/ with:
+#   latest.yml, BitHarbor-Setup-<version>.exe split into *.part-NNN pieces
+#   (GitHub refuses single files over 100 MB), the .exe.blockmap,
+#   SHA256SUMS (for the joined files) and optionally notes.md.
+# This joins the pieces, checks the checksums, creates release v<version> on main
+# with the files BitHarbor's updater downloads, then deletes the branch so the
+# big pieces don't stay in the repository.
+name: Publish update
+on:
+  push:
+    branches: ['publish/**']
+permissions:
+  contents: write
+concurrency: publish
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Join and verify files
+        run: |
+          set -euo pipefail
+          cd upload
+          version="$(sed -n 's/^version: *//p' latest.yml | tr -d "'\"")"
+          echo "version=$version" >> "$GITHUB_ENV"
+          mkdir -p ../out
+          for first in *.part-000; do
+            name="${first%.part-000}"
+            cat "$name".part-* > "../out/$name"
+          done
+          cp latest.yml *.blockmap ../out/
+          (cd ../out && sha256sum -c ../upload/SHA256SUMS)
+          ls -la ../out
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="BitHarbor $version"
+          if [ -f upload/notes.md ]; then notes="$(cat upload/notes.md)"; fi
+          if gh release view "v$version" >/dev/null 2>&1; then
+            gh release upload "v$version" out/* --clobber
+          else
+            gh release create "v$version" out/* --target main --title "BitHarbor $version" --notes "$notes" --latest
+          fi
+      - name: Remove upload branch
+        run: git push origin --delete "${GITHUB_REF_NAME}"
